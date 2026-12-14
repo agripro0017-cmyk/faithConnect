@@ -1,0 +1,45 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function staffPath(orgId) {
+      return /databases/$(database)/documents/orgs/$(orgId)/staff/$(request.auth.uid);
+    }
+    function isStaff(orgId) { return signedIn() && exists(staffPath(orgId)); }
+    function role(orgId) { return get(staffPath(orgId)).data.role; }
+    function canManage(orgId) {
+      return isStaff(orgId) && role(orgId) in ['owner', 'admin', 'pastor'];
+    }
+
+    match /users/{uid} {
+      allow create: if signedIn() && request.auth.uid == uid;
+      allow read, update: if signedIn() && request.auth.uid == uid;
+      allow delete: if false;
+    }
+
+    match /orgs/{orgId} {
+      allow create: if signedIn() && request.resource.data.ownerUid == request.auth.uid;
+      allow read: if isStaff(orgId);
+      allow update: if canManage(orgId)
+        && request.resource.data.ownerUid == resource.data.ownerUid;
+      allow delete: if false;
+
+      match /staff/{uid} {
+        allow create: if signedIn()
+          && uid == request.auth.uid
+          && get(/databases/$(database)/documents/orgs/$(orgId)).data.ownerUid == request.auth.uid
+          && request.resource.data.role == 'owner';
+        allow read: if isStaff(orgId) && (uid == request.auth.uid || canManage(orgId));
+        allow update: if canManage(orgId)
+          && request.resource.data.role in ['admin', 'pastor', 'leader', 'member'];
+        allow delete: if canManage(orgId) && uid != request.auth.uid;
+      }
+
+      match /{collectionName}/{recordId} {
+        allow read: if isStaff(orgId);
+        allow create, update, delete: if canManage(orgId)
+          && collectionName in ['people', 'leaders', 'groups', 'attendance', 'events', 'messages', 'resources', 'giving', 'settings'];
+      }
+    }
+  }
+}
